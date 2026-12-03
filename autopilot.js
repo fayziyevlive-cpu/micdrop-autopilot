@@ -1,0 +1,151 @@
+'use strict';
+// Mic Drop Autopilot — GitHub Actions'da ishlaydi: Gemini ssenariy yozadi → Gemini ovoz beradi
+// → ffmpeg vertikal Shorts yasaydi → YouTube'ga joylaydi. Hech qanday npm paket kerak emas.
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const os = require('os');
+const https = require('https');
+const { execFile } = require('child_process');
+
+const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
+const HIST = path.join(__dirname, 'history.json');
+const env = k => { const v = process.env[k]; if (!v) throw new Error(`GitHub Secret yo'q: ${k}`); return v; };
+const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models/';
+const TEXT_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-latest';
+const TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
+const FONT = ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'].find(f => fs.existsSync(f)) || '';
+const PALETTES = [['0x0f0c29', '0x302b63', '0x24243e'], ['0x1a0000', '0x8e0e00', '0x1f1c18'], ['0x000000', '0x434343', '0x1c1c1c'],
+  ['0x0b132b', '0x1c2541', '0x3a506b'], ['0x2c003e', '0x512b58', '0x150050'], ['0x16222a', '0x3a6073', '0x0f2027']];
+
+const run = (cmd, args) => new Promise((res, rej) => execFile(cmd, args, { maxBuffer: 64 << 20 },
+  (e, out, err) => e ? rej(new Error(`${cmd}: ${String(err || e.message).slice(-500)}`)) : res(out)));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function gemini(model, body, tries = 3) {
+  for (let i = 1; ; i++) {
+    const r = await fetch(`${GEMINI}${model}:generateContent?key=${encodeURIComponent(env('GEMINI_API_KEY'))}`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) return j;
+    if (i >= tries || ![429, 500, 503].includes(r.status)) throw new Error(`Gemini ${model}: ${j.error?.message || r.status}`);
+    await sleep(15000 * i);
+  }
+}
+
+// 1. Ssenariy
+async function writeScript(history) {
+  const prompt = `You write scripts for a YouTube Shorts channel.
+Channel: ${cfg.channelName}. Niche: ${cfg.niche}. Video language: ${cfg.language}.
+Pick ONE fresh topic, not a repeat of these recent titles:
+${history.slice(-80).map(t => '- ' + t).join('\n') || '(none yet)'}
+Rules: only well-documented, verifiable facts; if unsure about a story involving a real person, choose another topic. Never invent quotes, dates or numbers.
+Never quote song lyrics (not even one line) — describe them in your own words. No insults, nothing sexual, no clickbait the video doesn't deliver.
+About 100–130 words of narration in total, strong hook in the first sentence, 5–7 scenes.
+Return ONLY JSON: {"title":"max 70 chars","description":"2-3 sentences","tags":["8-12 tags"],"scenes":[{"caption":"max 9 words on screen","narration":"spoken text"}]}`;
+  const j = await gemini(TEXT_MODEL, { contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json', temperature: 1 } });
+  const text = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+  const s = JSON.parse(text.match(/\{[\s\S]*\}/)[0]);
+  if (!s.title || !Array.isArray(s.scenes) || s.scenes.length < 2) throw new Error("Ssenariy to'liq emas");
+  s.scenes = s.scenes.slice(0, 8).map(x => ({ caption: String(x.caption || ''), narration: String(x.narration || '') }));
+  return s;
+}
+
+// 2. Ovoz (bepul limit tugasa — ovozsiz davom etadi)
+async function voice(text, outWav) {
+  try {
+    const j = await gemini(TTS_MODEL, {
+      contents: [{ parts: [{ text: `Read this like an energetic hip-hop storyteller: ${text}` }] }],
+      generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: cfg.voice || 'Charon' } } } },
+    }, 2);
+    const data = j.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData?.data;
+    if (!data) throw new Error('audio yo\'q');
+    const pcm = outWav + '.pcm';
+    await fsp.writeFile(pcm, Buffer.from(data, 'base64'));
+    await run('ffmpeg', ['-y', '-f', 's16le', '-ar', '24000', '-ac', '1', '-i', pcm, outWav]);
+    return true;
+  } catch (e) { console.warn('Ovoz olinmadi, ovozsiz davom etiladi:', e.message); return false; }
+}
+const duration = async f => parseFloat(await run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', f])) || 0;
+
+// 3. Video
+function wrap(t, max) {
+  const out = []; let cur = '';
+  for (const w of String(t).split(/\s+/).filter(Boolean)) {
+    if ((cur + ' ' + w).trim().length > max && cur) { out.push(cur); cur = w; } else cur = (cur + ' ' + w).trim();
+  }
+  if (cur) out.push(cur);
+  return out.slice(0, 6).join('\n');
+}
+const esc = p => p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+async function render(s, out) {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'v-'));
+  const wav = path.join(dir, 'voice.wav');
+  const narration = s.scenes.map(x => x.narration).join(' ');
+  const hasVoice = await voice(narration, wav);
+  const words = s.scenes.map(x => Math.max(3, x.narration.split(/\s+/).length));
+  const total = hasVoice ? (await duration(wav)) + 0.6 : Math.min(58, words.reduce((a, b) => a + b, 0) / 2.6);
+  const sum = words.reduce((a, b) => a + b, 0);
+  const font = FONT ? `fontfile='${esc(FONT)}':` : '';
+  const draws = [];
+  const head = path.join(dir, 'h.txt'); await fsp.writeFile(head, wrap(s.title, 24));
+  draws.push(`drawtext=${font}textfile='${esc(head)}':fontsize=54:fontcolor=white@0.9:x=(w-text_w)/2:y=170:line_spacing=10:box=1:boxcolor=black@0.35:boxborderw=24`);
+  let t = 0;
+  s.scenes.forEach((sc, i) => {
+    const d = total * words[i] / sum, f = path.join(dir, `c${i}.txt`);
+    fs.writeFileSync(f, wrap(sc.caption || sc.narration, 16));
+    const a = t.toFixed(2), b = (t + d).toFixed(2);
+    draws.push(`drawtext=${font}textfile='${esc(f)}':fontsize=84:fontcolor=white:borderw=5:bordercolor=black:x=(w-text_w)/2:y=(h-text_h)/2:line_spacing=18:enable='between(t,${a},${b})':alpha='min(1,(t-${a})*4)'`);
+    t += d;
+  });
+  const brand = path.join(dir, 'b.txt'); await fsp.writeFile(brand, cfg.channelName);
+  draws.push(`drawtext=${font}textfile='${esc(brand)}':fontsize=40:fontcolor=white@0.75:x=(w-text_w)/2:y=h-260`);
+  draws.push(`drawbox=x=0:y=ih-14:w='iw*t/${total.toFixed(2)}':h=14:color=0xff2d3c@0.9:t=fill`);
+  const pal = PALETTES[Math.floor(Math.random() * PALETTES.length)];
+  const args = ['-y', '-f', 'lavfi', '-i', `gradients=s=1080x1920:r=30:c0=${pal[0]}:c1=${pal[1]}:c2=${pal[2]}:nb_colors=3:speed=0.015:d=${total.toFixed(2)}`];
+  if (hasVoice) args.push('-i', wav); else args.push('-f', 'lavfi', '-t', total.toFixed(2), '-i', 'anullsrc=r=44100:cl=stereo');
+  args.push('-vf', draws.join(','), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', '-r', '30',
+    '-c:a', 'aac', '-b:a', '160k', '-shortest', '-movflags', '+faststart', out);
+  await run('ffmpeg', args);
+  await fsp.rm(dir, { recursive: true, force: true });
+}
+
+// 4. YouTube
+async function upload(file, s) {
+  const tr = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: env('GOOGLE_CLIENT_ID'), client_secret: env('GOOGLE_CLIENT_SECRET'), refresh_token: env('YT_REFRESH_TOKEN'), grant_type: 'refresh_token' }),
+  });
+  const tj = await tr.json();
+  if (!tr.ok) throw new Error('Google token: ' + (tj.error_description || tj.error));
+  const size = fs.statSync(file).size;
+  const title = (s.title.length <= 90 ? s.title + ' #shorts' : s.title).slice(0, 100);
+  const meta = { snippet: { title, description: `${s.description}\n\n#shorts`, tags: [...(s.tags || []), 'shorts'].slice(0, 15), categoryId: '10' },
+    status: { privacyStatus: cfg.privacy || 'public', selfDeclaredMadeForKids: false } };
+  const init = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + tj.access_token, 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'video/mp4', 'X-Upload-Content-Length': String(size) },
+    body: JSON.stringify(meta),
+  });
+  if (!init.ok) throw new Error('YouTube: ' + await init.text());
+  const loc = init.headers.get('location');
+  const body = await new Promise((res, rej) => {
+    const req = https.request(loc, { method: 'PUT', headers: { 'Content-Type': 'video/mp4', 'Content-Length': size } }, r => {
+      let b = ''; r.on('data', c => b += c); r.on('end', () => r.statusCode < 300 ? res(b) : rej(new Error('YouTube yuklash: ' + b.slice(0, 300))));
+    });
+    req.on('error', rej); fs.createReadStream(file).pipe(req);
+  });
+  return 'https://youtu.be/' + JSON.parse(body).id;
+}
+
+(async () => {
+  const history = JSON.parse(fs.readFileSync(HIST, 'utf8'));
+  const s = await writeScript(history.map(h => h.title));
+  console.log('Mavzu:', s.title);
+  const out = path.join(os.tmpdir(), 'short.mp4');
+  await render(s, out);
+  if (process.env.DRY_RUN) { console.log('DRY_RUN: video tayyor', out); return; }
+  const url = await upload(out, s);
+  console.log('Joylandi:', url);
+  history.push({ title: s.title, url, at: new Date().toISOString() });
+  fs.writeFileSync(HIST, JSON.stringify(history.slice(-300), null, 2));
+})().catch(e => { console.error('XATO:', e.message); process.exit(1); });
