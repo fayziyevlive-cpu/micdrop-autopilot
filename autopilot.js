@@ -37,13 +37,22 @@ async function gemini(model, body, tries = 3) {
 async function writeScript(history) {
   const prompt = `You write scripts for a YouTube Shorts channel.
 Channel: ${cfg.channelName}. Niche: ${cfg.niche}. Video language: ${cfg.language}.
-Pick ONE fresh topic, not a repeat of these recent titles:
+First, search the web for what is trending in hip-hop right now (new releases, viral moments, beefs, anniversaries, chart news) and what fans are talking about on YouTube this week.
+Then pick ONE fresh topic about a famous rapper. Prefer a trending angle when there is a real, well-sourced one; otherwise tell a classic, well-documented story about one of these rappers (pick a different one than recent videos): ${(cfg.rappers || []).sort(() => Math.random() - 0.5).slice(0, 12).join(', ')}.
+Name the rapper clearly in the title so fans searching YouTube find it.
+Do not repeat any of these recent titles:
 ${history.slice(-80).map(t => '- ' + t).join('\n') || '(none yet)'}
 Rules: only well-documented, verifiable facts; if unsure about a story involving a real person, choose another topic. Never invent quotes, dates or numbers.
 Never quote song lyrics (not even one line) — describe them in your own words. No insults, nothing sexual, no clickbait the video doesn't deliver.
 About 100–130 words of narration in total, strong hook in the first sentence, 5–7 scenes.
 Return ONLY JSON: {"title":"max 70 chars","description":"2-3 sentences","tags":["8-12 tags"],"scenes":[{"caption":"max 9 words on screen","narration":"spoken text"}]}`;
-  const j = await gemini(TEXT_MODEL, { contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json', temperature: 1 } });
+  let j;
+  try { // Google qidiruv bilan: hip-hop'da hozir nima trendda — shuni tahlil qilib mavzu tanlaydi
+    j = await gemini(TEXT_MODEL, { contents: [{ parts: [{ text: prompt }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 1 } }, 2);
+  } catch (e) {
+    console.warn('Trend qidiruvi ishlamadi, oddiy rejim:', e.message);
+    j = await gemini(TEXT_MODEL, { contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json', temperature: 1 } });
+  }
   const text = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
   const s = JSON.parse(text.match(/\{[\s\S]*\}/)[0]);
   if (!s.title || !Array.isArray(s.scenes) || s.scenes.length < 2) throw new Error("Ssenariy to'liq emas");
