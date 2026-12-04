@@ -8,12 +8,19 @@ on:
     - cron: '30 11 * * *'
     - cron: '0 14 * * *'
     - cron: '30 16 * * *'
-  workflow_dispatch: {}
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'legacy yoki multi'
+        default: 'legacy'
 permissions:
   contents: write
-concurrency: autopilot
+concurrency:
+  group: autopilot-${{ github.event.schedule == '*/15 * * * *' && 'multi' || inputs.mode || 'legacy' }}
 jobs:
   video:
+    if: github.event.schedule != '*/15 * * * *' && (github.event_name != 'workflow_dispatch' || inputs.mode != 'multi')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -38,3 +45,27 @@ jobs:
           git add history.json docs/history.json || true
           git commit -m "video: $(date -u +%F_%H%M)" || true
           git push || true
+  multi:
+    if: github.event.schedule == '*/15 * * * *' || inputs.mode == 'multi'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Ishlar bormi?
+        id: chk
+        env:
+          WORKER_URL: ${{ secrets.WORKER_URL }}
+        run: echo "on=$([ -n "$WORKER_URL" ] && echo 1 || echo 0)" >> "$GITHUB_OUTPUT"
+      - name: ffmpeg
+        if: steps.chk.outputs.on == '1'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+      - name: Kanallar uchun video va bezash
+        if: steps.chk.outputs.on == '1'
+        env:
+          WORKER_URL: ${{ secrets.WORKER_URL }}
+          WORKER_KEY: ${{ secrets.WORKER_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+        run: node multi.js

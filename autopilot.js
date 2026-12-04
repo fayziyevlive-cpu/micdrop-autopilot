@@ -8,7 +8,7 @@ const os = require('os');
 const https = require('https');
 const { execFile } = require('child_process');
 
-const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
+let cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
 const HIST = path.join(__dirname, 'history.json');
 const env = k => { const v = process.env[k]; if (!v) throw new Error(`GitHub Secret yo'q: ${k}`); return v; };
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models/';
@@ -43,8 +43,8 @@ async function geminiOne(model, body, tries = 3) {
 }
 
 // 1. Ssenariy
-async function writeScript(history) {
-  const prompt = `You write scripts for a YouTube Shorts channel.
+const RAP_PROMPT = history => {
+  return `You write scripts for a YouTube Shorts channel.
 Channel: ${cfg.channelName}. Niche: ${cfg.niche}. Video language: ${cfg.language}.
 First, search the web for what is trending in hip-hop right now (new releases, viral moments, beefs, anniversaries, chart news) and what fans are talking about on YouTube this week.
 Then pick ONE fresh topic about a rapper. Rotate a lot: every day cover different rappers, including newer and rising rappers, not only legends.
@@ -56,6 +56,19 @@ Rules: only well-documented, verifiable facts; if unsure about a story involving
 Never quote song lyrics (not even one line) — describe them in your own words. No insults, nothing sexual, no clickbait the video doesn't deliver.
 About 100–130 words of narration in total, strong hook in the first sentence, 5–7 scenes.
 Return ONLY JSON: {"title":"max 70 chars","description":"2-3 sentences","tags":["8-12 tags"],"artist":"main rapper name","song":"the song or album the story is about, or empty","scenes":[{"caption":"max 9 words on screen","narration":"spoken text","visual":"2-4 word generic stock-footage search query, no names, e.g. 'hip hop concert crowd', 'recording studio microphone', 'city night street'"}]}`;
+};
+
+async function writeScript(history) {
+  const prompt = cfg.rappers ? RAP_PROMPT(history) : `You write scripts for a YouTube Shorts channel.
+Channel: ${cfg.channelName}. Channel direction (from the owner): ${cfg.niche}. Video language: ${cfg.language}.
+First, search the web for what is new and trending in this topic right now and what viewers are talking about on YouTube this week.
+Then pick ONE fresh, specific, interesting topic that fits the direction. Rotate subjects a lot. Prefer a trending angle when there is a real, well-sourced one; otherwise a classic, well-documented story or set of surprising facts.
+If the direction is about films, cartoons, TV shows or music: talk ABOUT them (facts, behind-the-scenes stories, reviews, comparisons) — never retell full plots, never quote dialogue or lyrics.
+Do not repeat any of these recent titles:
+${history.slice(-80).map(t => '- ' + t).join('\n') || '(none yet)'}
+Rules: only well-documented, verifiable facts; never invent quotes, dates or numbers; opinions clearly framed as opinions; no insults, nothing sexual, no clickbait the video doesn't deliver; suitable for a general audience.
+About 100–130 words of narration in total, strong hook in the first sentence, 5–7 scenes.
+Return ONLY JSON: {"title":"max 70 chars","description":"2-3 sentences","tags":["8-12 tags"],"artist":"","song":"","scenes":[{"caption":"max 9 words on screen","narration":"spoken text","visual":"2-4 word generic stock-footage search query, no names or brands"}]}`;
   let j;
   try { // Google qidiruv bilan: hip-hop'da hozir nima trendda — shuni tahlil qilib mavzu tanlaydi
     j = await gemini(TEXT_MODEL, { contents: [{ parts: [{ text: prompt }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 1 } }, 2);
@@ -74,7 +87,7 @@ Return ONLY JSON: {"title":"max 70 chars","description":"2-3 sentences","tags":[
 async function voice(text, outWav) {
   try {
     const j = await gemini(TTS_MODEL, {
-      contents: [{ parts: [{ text: `Read this like an energetic hip-hop storyteller: ${text}` }] }],
+      contents: [{ parts: [{ text: `Read this like an energetic, engaging storyteller: ${text}` }] }],
       generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: cfg.voice || 'Charon' } } } },
     }, 2);
     const data = j.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData?.data;
@@ -111,7 +124,7 @@ const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
 // Har bir sahna uchun rasm (bepul limit tugasa — rangli fon ishlatiladi)
 async function sceneImage(sc, file) {
   try {
-    const prompt = `Vertical 9:16 cinematic illustration for a hip-hop history short video. Scene: ${sc.caption}. ${sc.narration}
+    const prompt = `Vertical 9:16 cinematic illustration for a short video about: ${cfg.niche}. Scene: ${sc.caption}. ${sc.narration}
 Moody, gritty, urban, dramatic lighting, rich colors. Absolutely no text, no letters, no logos, no album covers, no recognizable real people or faces.`;
     // 1) Pollinations — bepul, kalitsiz
     for (let k = 0; k < 2; k++) {
@@ -179,7 +192,7 @@ async function render(s, out) {
   if (process.env.PIXABAY_API_KEY || process.env.PEXELS_API_KEY) {
     for (let i = 0; i < s.scenes.length; i++) {
       const f = path.join(dir, `clip${i}.mp4`);
-      clips.push(await stockClip(s.scenes[i].visual, f, used) || await stockClip('concert crowd', f, used) ? f : null);
+      clips.push(await stockClip(s.scenes[i].visual, f, used) || await stockClip(cfg.rappers ? 'concert crowd' : 'abstract background', f, used) ? f : null);
     }
   }
   const useClips = clips.length === s.scenes.length && clips.every(Boolean);
@@ -242,18 +255,23 @@ async function render(s, out) {
 }
 
 // 4. YouTube
-async function upload(file, s) {
+async function legacyToken() {
   const tr = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: env('GOOGLE_CLIENT_ID'), client_secret: env('GOOGLE_CLIENT_SECRET'), refresh_token: env('YT_REFRESH_TOKEN'), grant_type: 'refresh_token' }),
   });
   const tj = await tr.json();
   if (!tr.ok) throw new Error('Google token: ' + (tj.error_description || tj.error));
+  return tj.access_token;
+}
+async function uploadWith(file, s, token) {
+  const tj = { access_token: token };
   const size = fs.statSync(file).size;
   const title = (s.title.length <= 90 ? s.title + ' #shorts' : s.title).slice(0, 100);
   const q = encodeURIComponent(`${s.artist || ''} ${s.song || ''} official video`.trim());
-  const desc = `${s.description}\n\n🎬 ${s.artist || 'Original'}${s.song ? ' — ' + s.song : ''}: rasmiy klipni bu yerda ko'ring / watch the official video:\nhttps://www.youtube.com/results?search_query=${q}${s.usedPexels ? '\n\nStock footage: Pixabay / Pexels' : ''}\n\n#shorts #hiphop #rap`;
-  const meta = { snippet: { title, description: desc, tags: [...(s.tags || []), 'shorts'].slice(0, 15), categoryId: '10' },
+  const link = s.artist ? `\n\n🎬 ${s.artist}${s.song ? ' — ' + s.song : ''}: rasmiy klipni bu yerda ko'ring / watch the official video:\nhttps://www.youtube.com/results?search_query=${q}` : '';
+  const desc = `${s.description}${link}${s.usedPexels ? '\n\nStock footage: Pixabay / Pexels' : ''}\n\n#shorts${cfg.rappers ? ' #hiphop #rap' : ''}`;
+  const meta = { snippet: { title, description: desc, tags: [...(s.tags || []), 'shorts'].slice(0, 15), categoryId: cfg.rappers ? '10' : '24' },
     status: { privacyStatus: cfg.privacy || 'public', selfDeclaredMadeForKids: false } };
   const init = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', {
     method: 'POST', headers: { Authorization: 'Bearer ' + tj.access_token, 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'video/mp4', 'X-Upload-Content-Length': String(size) },
@@ -270,7 +288,9 @@ async function upload(file, s) {
   return 'https://youtu.be/' + JSON.parse(body).id;
 }
 
-(async () => {
+async function upload(file, s) { return uploadWith(file, s, await legacyToken()); }
+
+async function legacyMain() {
   const history = JSON.parse(fs.readFileSync(HIST, 'utf8'));
   const s = await writeScript(history.map(h => h.title));
   console.log('Mavzu:', s.title);
@@ -285,4 +305,7 @@ async function upload(file, s) {
   let shown = []; try { shown = JSON.parse(fs.readFileSync(pub, 'utf8')); } catch {}
   shown.push(history[history.length - 1]);
   fs.writeFileSync(pub, JSON.stringify(shown.slice(-300), null, 2));
-})().catch(e => { console.error('XATO:', e.message); process.exit(1); });
+}
+
+module.exports = { writeScript, render, uploadWith, gemini, run, wrap, esc, FONT, setCfg: c => { cfg = { ...cfg, ...c }; }, getCfg: () => cfg };
+if (require.main === module) legacyMain().catch(e => { console.error('XATO:', e.message); process.exit(1); });
