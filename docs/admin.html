@@ -1,0 +1,69 @@
+<!doctype html><html lang="uz"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Admin · Tez Youtobe</title><meta name="robots" content="noindex">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon.svg"><meta name="theme-color" content="#0f0f12">
+<style>
+body{margin:0;font:15px/1.5 system-ui,sans-serif;background:#0f0f12;color:#f1f1f4}
+header{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid #2a2a33}
+header img{width:30px}h1{font-size:18px;margin:0}header a{margin-left:auto;color:#9a9aa8;text-decoration:none}
+main{max-width:720px;margin:0 auto;padding:16px}.card{background:#1a1a20;border:1px solid #2a2a33;border-radius:14px;padding:16px;margin-bottom:14px}
+h2{font-size:16px;margin:0 0 10px}label{display:block;margin:10px 0 4px;color:#9a9aa8;font-size:13px}
+input,textarea,select{width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid #2a2a33;background:#111116;color:#f1f1f4;font:inherit}
+textarea{min-height:90px}button{padding:10px 14px;border-radius:10px;border:0;background:linear-gradient(135deg,#ff2d3c,#e1306c);color:#fff;font:600 14px system-ui;cursor:pointer;margin:4px 4px 0 0}
+button.sec{background:#2a2a33}.row{display:flex;gap:8px;flex-wrap:wrap}.mut{color:#9a9aa8;font-size:13px}
+.run{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid #2a2a33;font-size:13px}.run:first-child{border-top:0}
+.ok{color:#2ecc71}.bad{color:#ff5c5c}.wait{color:#f5b041}#msg{min-height:20px}a{color:#7ab7ff}
+</style></head><body>
+<header><img src="icon.svg" alt=""><h1>Admin panel</h1><a href="./">← Sayt</a></header>
+<main>
+<div class="card" id="login"><h2>🔑 Kirish</h2>
+<p class="mut">Admin panel GitHub kaliti bilan ishlaydi. Kalit faqat shu telefonda saqlanadi, hech kimga yuborilmaydi.</p>
+<p class="mut">Kalit yo'q bo'lsa: <a id="mk" target="_blank" rel="noopener">GitHub'da kalit yaratish</a> → pastda <b>Generate token</b> → ko'rsatilgan kalitni nusxalang.</p>
+<label>GitHub kaliti (github_pat_...)</label><input id="tok" type="password" autocomplete="off">
+<button id="save">Kirish</button></div>
+
+<div id="panel" hidden>
+<div class="card"><h2>⚡ Boshqaruv</h2>
+<div id="state" class="mut">Holat yuklanmoqda…</div>
+<button id="now">🎬 Hozir bitta video chiqar</button>
+<button class="sec" id="toggle">⏸ To'xtatish</button>
+<p id="msg" class="mut"></p></div>
+
+<div class="card"><h2>⚙️ Sozlamalar</h2>
+<label>Kanal yo'nalishi</label><textarea id="niche"></textarea>
+<label>Reperlar ro'yxati (vergul bilan)</label><textarea id="rappers"></textarea>
+<div class="row"><div style="flex:1"><label>Video tili</label><select id="lang"><option>English</option><option>Uzbek</option><option>Russian</option></select></div>
+<div style="flex:1"><label>Ko'rinish</label><select id="priv"><option value="public">Ommaviy</option><option value="unlisted">Havola orqali</option><option value="private">Shaxsiy</option></select></div></div>
+<button id="cfgsave">💾 Saqlash</button></div>
+
+<div class="card"><h2>📋 Oxirgi ishlar</h2><div id="runs" class="mut">…</div></div>
+<button class="sec" id="out">Chiqish</button>
+</div>
+</main>
+<script>
+const R='fayziyevlive-cpu/micdrop-autopilot',W='autopilot.yml',A='https://api.github.com/repos/'+R;
+const st={get:k=>{try{return localStorage.getItem(k)}catch{return null}},set:(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch{}}};
+mk.href='https://github.com/settings/personal-access-tokens/new?name=Tez+Youtobe+admin&description=Mic+Drop+Autopilot&target_name=fayziyevlive-cpu&expires_in=366&contents=write&actions=write';
+let T=st.get('tok'),cfgSha=null,cfg=null,enabled=true;
+const say=(t,c)=>{msg.className=c||'mut';msg.textContent=t;};
+async function gh(p,o={}){const r=await fetch(A+p,{...o,headers:{Authorization:'Bearer '+T,Accept:'application/vnd.github+json','Content-Type':'application/json',...(o.headers||{})}});
+ if(r.status===401)throw new Error("Kalit noto'g'ri yoki muddati o'tgan");if(!r.ok&&r.status!==204)throw new Error('GitHub: '+r.status+' '+(await r.text()).slice(0,120));return r.status===204?null:r.json();}
+const b64d=s=>decodeURIComponent(escape(atob(s.replace(/\n/g,'')))),b64e=s=>btoa(unescape(encodeURIComponent(s)));
+async function load(){
+ const w=await gh('/actions/workflows/'+W);enabled=w.state==='active';
+ toggle.textContent=enabled?'⏸ To\'xtatish':'▶ Qayta yoqish';
+ state.innerHTML=enabled?'<span class="ok">● Avtopilot ishlayapti</span> — kuniga 6 ta video (09:00, 11:30, 14:00, 16:30, 19:00, 21:30)':'<span class="bad">● Avtopilot to\'xtatilgan</span>';
+ const c=await gh('/contents/config.json');cfgSha=c.sha;cfg=JSON.parse(b64d(c.content));
+ niche.value=cfg.niche||'';rappers.value=(cfg.rappers||[]).join(', ');lang.value=cfg.language||'English';priv.value=cfg.privacy||'public';
+ const rs=await gh('/actions/runs?per_page=10');
+ runs.innerHTML=rs.workflow_runs.map(r=>{const c=r.status!=='completed'?['wait','⏳ ishlanmoqda']:r.conclusion==='success'?['ok','✓ joylandi']:r.conclusion==='cancelled'?['mut','bekor qilindi']:['bad','✗ xato'];
+  return `<div class="run"><span>${new Date(r.created_at).toLocaleString()}</span><a class="${c[0]}" href="${r.html_url}" target="_blank" rel="noopener">${c[1]}</a></div>`}).join('')||'Hali yo\'q';
+}
+async function start(){if(!T)return;login.hidden=true;panel.hidden=false;try{await load();}catch(e){say(e.message,'bad');if(/Kalit/.test(e.message)){st.set('tok',null);T=null;login.hidden=false;panel.hidden=true;}}}
+save.onclick=()=>{T=tok.value.trim();if(!T)return;st.set('tok',T);start();};
+out.onclick=()=>{st.set('tok',null);location.reload();};
+now.onclick=async()=>{now.disabled=true;try{await gh('/actions/workflows/'+W+'/dispatches',{method:'POST',body:JSON.stringify({ref:'main'})});say('Video yasalmoqda — 3-5 daqiqada kanalda bo\'ladi.','ok');setTimeout(load,8000);}catch(e){say(e.message,'bad');}now.disabled=false;};
+toggle.onclick=async()=>{try{await gh('/actions/workflows/'+W+(enabled?'/disable':'/enable'),{method:'PUT'});await load();say(enabled?'Yoqildi.':'To\'xtatildi.','ok');}catch(e){say(e.message,'bad');}};
+cfgsave.onclick=async()=>{try{cfg.niche=niche.value.trim();cfg.rappers=rappers.value.split(',').map(s=>s.trim()).filter(Boolean);cfg.language=lang.value;cfg.privacy=priv.value;
+ const r=await gh('/contents/config.json',{method:'PUT',body:JSON.stringify({message:'Admin: sozlamalar',content:b64e(JSON.stringify(cfg,null,2)+'\n'),sha:cfgSha})});cfgSha=r.content.sha;say('Saqlandi ✓ Keyingi videodan boshlab ishlaydi.','ok');}catch(e){say(e.message,'bad');}};
+start();
+</script></body></html>
