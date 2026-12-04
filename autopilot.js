@@ -97,6 +97,15 @@ function wrap(t, max) {
   return out.slice(0, 6).join('\n');
 }
 const esc = p => p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+function lineDraws(dir, name, text, max, size, yTop, extra, font) {
+  const lines = wrap(text, max).split('\n');
+  const lh = Math.round(size * 1.25);
+  return lines.map((ln, k) => {
+    const f = path.join(dir, `${name}_${k}.txt`);
+    fs.writeFileSync(f, ln);
+    return `drawtext=${font}textfile='${esc(f)}':fontsize=${size}:x=(w-text_w)/2:y=${typeof yTop === 'number' ? yTop + k * lh : `(${yTop})+${k * lh}`}:${extra}`;
+  });
+}
 const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
 
 // Har bir sahna uchun rasm (bepul limit tugasa — rangli fon ishlatiladi)
@@ -212,14 +221,12 @@ async function render(s, out) {
 
   const font = FONT ? `fontfile='${esc(FONT)}':` : '';
   const draws = [];
-  const head = path.join(dir, 'h.txt'); await fsp.writeFile(head, wrap(s.title, 24));
-  draws.push(`drawtext=${font}textfile='${esc(head)}':fontsize=54:fontcolor=white:x=(w-text_w)/2:y=170:line_spacing=10:box=1:boxcolor=black@0.55:boxborderw=24`);
+  draws.push(...lineDraws(dir, 'h', s.title, 24, 54, 170, 'fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=14', font));
   let t = 0;
   s.scenes.forEach((sc, i) => {
-    const f = path.join(dir, `c${i}.txt`);
-    fs.writeFileSync(f, wrap(sc.caption || sc.narration, 16));
     const a = t.toFixed(2), b = (t + durs[i]).toFixed(2);
-    draws.push(`drawtext=${font}textfile='${esc(f)}':fontsize=80:fontcolor=white:borderw=6:bordercolor=black:x=(w-text_w)/2:y=(h-text_h)/2+120:line_spacing=18:enable='between(t,${a},${b})':alpha='min(1,(t-${a})*4)'`);
+    const n = wrap(sc.caption || sc.narration, 16).split('\n').length;
+    draws.push(...lineDraws(dir, `c${i}`, sc.caption || sc.narration, 16, 80, 1000 - Math.round(n * 50), `fontcolor=white:borderw=6:bordercolor=black:enable='between(t,${a},${b})':alpha='min(1,(t-${a})*4)'`, font));
     t += durs[i];
   });
   const brand = path.join(dir, 'b.txt'); await fsp.writeFile(brand, cfg.channelName);
