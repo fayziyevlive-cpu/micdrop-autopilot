@@ -1,13 +1,7 @@
 name: Mic Drop Autopilot
 on:
   schedule:
-    # Toshkent vaqti (UTC+5): 09:00, 11:30, 14:00, 16:30, 19:00, 21:30
-    - cron: '0 4 * * *'
-    - cron: '30 6 * * *'
-    - cron: '0 9 * * *'
-    - cron: '30 11 * * *'
-    - cron: '0 14 * * *'
-    - cron: '30 16 * * *'
+    # Har 15 daqiqada saytdan (youtobe-avtomat) navbatdagi ishlarni oladi
     - cron: '*/15 * * * *'
   workflow_dispatch:
     inputs:
