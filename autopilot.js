@@ -113,27 +113,36 @@ Moody, gritty, urban, dramatic lighting, rich colors. Absolutely no text, no let
   } catch (e) { console.warn('Rasm olinmadi:', e.message); return false; }
 }
 
-// Pexels — bepul, litsenziyali haqiqiy videokadrlar
-async function pexelsClip(query, file, used) {
-  const key = process.env.PEXELS_API_KEY;
-  if (!key) return false;
+// Pixabay (yoki Pexels) — bepul, litsenziyali haqiqiy videokadrlar
+async function stockClip(query, file, used) {
+  const px = process.env.PIXABAY_API_KEY, pe = process.env.PEXELS_API_KEY;
+  if (!px && !pe) return false;
   try {
-    const u = `https://api.pexels.com/videos/search?query=${encodeURIComponent(query)}&orientation=portrait&size=medium&per_page=15`;
-    const r = await fetch(u, { headers: { Authorization: key }, signal: AbortSignal.timeout(30000) });
-    if (!r.ok) throw new Error('Pexels ' + r.status);
-    const vids = ((await r.json()).videos || []).filter(v => !used.has(v.id));
-    for (const v of vids.sort(() => Math.random() - 0.5)) {
-      const f = (v.video_files || []).filter(x => x.file_type === 'video/mp4' && x.height >= 1280 && x.height > x.width)
-        .sort((a, b) => a.height - b.height)[0];
-      if (!f) continue;
-      const d = await fetch(f.link, { signal: AbortSignal.timeout(90000) });
+    let cands = [];
+    if (px) {
+      const r = await fetch(`https://pixabay.com/api/videos/?key=${encodeURIComponent(px)}&q=${encodeURIComponent(query.slice(0, 90))}&per_page=20&safesearch=true`, { signal: AbortSignal.timeout(30000) });
+      if (!r.ok) throw new Error('Pixabay ' + r.status);
+      cands = ((await r.json()).hits || []).map(h => {
+        const v = ['large', 'medium', 'small'].map(k => h.videos?.[k]).find(x => x?.url && x.height >= 720);
+        return v && { id: 'x' + h.id, url: v.url };
+      }).filter(Boolean);
+    } else {
+      const r = await fetch(`https://api.pexels.com/videos/search?query=${encodeURIComponent(query)}&orientation=portrait&size=medium&per_page=15`, { headers: { Authorization: pe }, signal: AbortSignal.timeout(30000) });
+      if (!r.ok) throw new Error('Pexels ' + r.status);
+      cands = ((await r.json()).videos || []).map(v => {
+        const f = (v.video_files || []).filter(x => x.file_type === 'video/mp4' && x.height >= 720).sort((a, b) => a.height - b.height)[0];
+        return f && { id: 'p' + v.id, url: f.link };
+      }).filter(Boolean);
+    }
+    for (const c of cands.filter(c => !used.has(c.id)).sort(() => Math.random() - 0.5)) {
+      const d = await fetch(c.url, { signal: AbortSignal.timeout(90000) });
       if (!d.ok) continue;
       await fsp.writeFile(file, Buffer.from(await d.arrayBuffer()));
-      used.add(v.id);
+      used.add(c.id);
       return true;
     }
     throw new Error('mos video topilmadi: ' + query);
-  } catch (e) { console.warn('Pexels:', e.message); return false; }
+  } catch (e) { console.warn('Stok video:', e.message); return false; }
 }
 
 async function render(s, out) {
@@ -148,10 +157,10 @@ async function render(s, out) {
 
   // fon: 1) Pexels videolari  2) AI rasmlar  3) rangli fon
   const clips = [], used = new Set();
-  if (process.env.PEXELS_API_KEY) {
+  if (process.env.PIXABAY_API_KEY || process.env.PEXELS_API_KEY) {
     for (let i = 0; i < s.scenes.length; i++) {
       const f = path.join(dir, `clip${i}.mp4`);
-      clips.push(await pexelsClip(s.scenes[i].visual, f, used) || await pexelsClip('hip hop music', f, used) ? f : null);
+      clips.push(await stockClip(s.scenes[i].visual, f, used) || await stockClip('concert crowd', f, used) ? f : null);
     }
   }
   const useClips = clips.length === s.scenes.length && clips.every(Boolean);
@@ -164,7 +173,7 @@ async function render(s, out) {
   }
   const useImgs = !useClips && imgs.length === s.scenes.length && imgs.every(Boolean);
   s.usedPexels = useClips;
-  console.log('Fon:', useClips ? 'Pexels videolari' : useImgs ? 'AI rasmlar' : 'rangli fon', '| Ovoz:', hasVoice ? 'bor' : 'yo\'q');
+  console.log('Fon:', useClips ? 'stok videolar' : useImgs ? 'AI rasmlar' : 'rangli fon', '| Ovoz:', hasVoice ? 'bor' : 'yo\'q');
 
   const args = ['-y'], fc = [];
   if (useClips) {
@@ -226,7 +235,7 @@ async function upload(file, s) {
   const size = fs.statSync(file).size;
   const title = (s.title.length <= 90 ? s.title + ' #shorts' : s.title).slice(0, 100);
   const q = encodeURIComponent(`${s.artist || ''} ${s.song || ''} official video`.trim());
-  const desc = `${s.description}\n\n🎬 ${s.artist || 'Original'}${s.song ? ' — ' + s.song : ''}: rasmiy klipni bu yerda ko'ring / watch the official video:\nhttps://www.youtube.com/results?search_query=${q}${s.usedPexels ? '\n\nStock footage: Pexels (pexels.com)' : ''}\n\n#shorts #hiphop #rap`;
+  const desc = `${s.description}\n\n🎬 ${s.artist || 'Original'}${s.song ? ' — ' + s.song : ''}: rasmiy klipni bu yerda ko'ring / watch the official video:\nhttps://www.youtube.com/results?search_query=${q}${s.usedPexels ? '\n\nStock footage: Pixabay / Pexels' : ''}\n\n#shorts #hiphop #rap`;
   const meta = { snippet: { title, description: desc, tags: [...(s.tags || []), 'shorts'].slice(0, 15), categoryId: '10' },
     status: { privacyStatus: cfg.privacy || 'public', selfDeclaredMadeForKids: false } };
   const init = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', {
