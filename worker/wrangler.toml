@@ -1,4 +1,4 @@
-name = "tez-youtobe"
+name = "youtobe-avtomat"
 main = "worker.js"
 compatibility_date = "2026-11-01"
 workers_dev = true
@@ -9,4 +9,4 @@ id = "fca7dda59916491f9cb9de164b906265"
 
 [vars]
 GOOGLE_CLIENT_ID = "195855566921-d9g1447kntfadm6ua0ad4t0qju6h8nse.apps.googleusercontent.com"
-SITE_URL = "https://tez-youtobe.fayziyevlive.workers.dev"
+SITE_URL = "https://youtobe-avtomat.fayziyevlive.workers.dev"
