@@ -85,7 +85,18 @@ async function sceneImage(sc, file) {
   try {
     const prompt = `Vertical 9:16 cinematic illustration for a hip-hop history short video. Scene: ${sc.caption}. ${sc.narration}
 Moody, gritty, urban, dramatic lighting, rich colors. Absolutely no text, no letters, no logos, no album covers, no recognizable real people or faces.`;
-    const j = await gemini(IMAGE_MODEL, { contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseModalities: ['IMAGE'] } }, 2);
+    // 1) Pollinations — bepul, kalitsiz
+    for (let k = 0; k < 2; k++) {
+      try {
+        const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt.slice(0, 900))}?width=1080&height=1920&nologo=true&seed=${Math.floor(Math.random() * 1e9)}`;
+        const r = await fetch(url, { signal: AbortSignal.timeout(90000) });
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (r.ok && buf.length > 20000 && /image/.test(r.headers.get('content-type') || '')) { await fsp.writeFile(file, buf); return true; }
+        throw new Error('Pollinations ' + r.status);
+      } catch (e) { console.warn('Pollinations:', e.message); await sleep(5000); }
+    }
+    // 2) Gemini (agar tarifingizda ruxsat bo'lsa)
+    const j = await gemini(IMAGE_MODEL, { contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseModalities: ['IMAGE'] } }, 1);
     const data = j.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData?.data;
     if (!data) throw new Error('rasm yo\'q');
     await fsp.writeFile(file, Buffer.from(data, 'base64'));
