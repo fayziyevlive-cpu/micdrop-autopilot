@@ -78,6 +78,21 @@ function wrap(t, max) {
   return out.slice(0, 6).join('\n');
 }
 const esc = p => p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
+
+// Har bir sahna uchun rasm (bepul limit tugasa — rangli fon ishlatiladi)
+async function sceneImage(sc, file) {
+  try {
+    const prompt = `Vertical 9:16 cinematic illustration for a hip-hop history short video. Scene: ${sc.caption}. ${sc.narration}
+Moody, gritty, urban, dramatic lighting, rich colors. Absolutely no text, no letters, no logos, no album covers, no recognizable real people or faces.`;
+    const j = await gemini(IMAGE_MODEL, { contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseModalities: ['IMAGE'] } }, 2);
+    const data = j.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData?.data;
+    if (!data) throw new Error('rasm yo\'q');
+    await fsp.writeFile(file, Buffer.from(data, 'base64'));
+    return true;
+  } catch (e) { console.warn('Rasm olinmadi:', e.message); return false; }
+}
+
 async function render(s, out) {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'v-'));
   const wav = path.join(dir, 'voice.wav');
@@ -86,26 +101,59 @@ async function render(s, out) {
   const words = s.scenes.map(x => Math.max(3, x.narration.split(/\s+/).length));
   const total = hasVoice ? (await duration(wav)) + 0.6 : Math.min(58, words.reduce((a, b) => a + b, 0) / 2.6);
   const sum = words.reduce((a, b) => a + b, 0);
+  const durs = words.map(w => total * w / sum);
+
+  // rasmlar
+  const imgs = [];
+  for (let i = 0; i < s.scenes.length; i++) {
+    const f = path.join(dir, `img${i}.png`);
+    imgs.push(await sceneImage(s.scenes[i], f) ? f : null);
+    if (i === 0 && !imgs[0]) break; // birinchisi chiqmasa — limit tugagan, qolganini urinmaymiz
+  }
+  const useImgs = imgs.length === s.scenes.length && imgs.every(Boolean);
+  console.log(useImgs ? 'Rasmlar: bor' : 'Rasmlar: yo\'q (rangli fon)', '| Ovoz:', hasVoice ? 'bor' : 'yo\'q');
+
+  const args = ['-y'], fc = [];
+  if (useImgs) {
+    imgs.forEach((f, i) => args.push('-loop', '1', '-framerate', '30', '-t', durs[i].toFixed(2), '-i', f));
+    imgs.forEach((_, i) => fc.push(`[${i}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0007,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1080x1920:fps=30,setsar=1,trim=duration=${durs[i].toFixed(2)},setpts=PTS-STARTPTS[v${i}]`));
+    fc.push(imgs.map((_, i) => `[v${i}]`).join('') + `concat=n=${imgs.length}:v=1:a=0,eq=brightness=-0.12:saturation=1.1[bg]`);
+  } else {
+    const pal = PALETTES[Math.floor(Math.random() * PALETTES.length)];
+    args.push('-f', 'lavfi', '-i', `gradients=s=1080x1920:r=30:c0=${pal[0]}:c1=${pal[1]}:c2=${pal[2]}:nb_colors=3:speed=0.015:d=${total.toFixed(2)}`);
+    fc.push('[0:v]null[bg]');
+  }
+  const A = useImgs ? imgs.length : 1;
+  if (hasVoice) args.push('-i', wav); else args.push('-f', 'lavfi', '-t', total.toFixed(2), '-i', 'anullsrc=r=44100:cl=stereo');
+
+  let base = '[bg]';
+  if (hasVoice) {
+    fc.push(`[${A}:a]asplit=2[aout][aw]`);
+    fc.push(`[aw]showwaves=s=1080x240:mode=cline:rate=30:colors=0xFF2D3C|0xFFFFFF,format=rgba,colorkey=black:0.1:0[wave]`);
+    fc.push(`[bg][wave]overlay=0:H-560:shortest=1[bw]`);
+    base = '[bw]';
+  } else fc.push(`[${A}:a]anull[aout]`);
+
   const font = FONT ? `fontfile='${esc(FONT)}':` : '';
   const draws = [];
   const head = path.join(dir, 'h.txt'); await fsp.writeFile(head, wrap(s.title, 24));
-  draws.push(`drawtext=${font}textfile='${esc(head)}':fontsize=54:fontcolor=white@0.9:x=(w-text_w)/2:y=170:line_spacing=10:box=1:boxcolor=black@0.35:boxborderw=24`);
+  draws.push(`drawtext=${font}textfile='${esc(head)}':fontsize=54:fontcolor=white:x=(w-text_w)/2:y=170:line_spacing=10:box=1:boxcolor=black@0.55:boxborderw=24`);
   let t = 0;
   s.scenes.forEach((sc, i) => {
-    const d = total * words[i] / sum, f = path.join(dir, `c${i}.txt`);
+    const f = path.join(dir, `c${i}.txt`);
     fs.writeFileSync(f, wrap(sc.caption || sc.narration, 16));
-    const a = t.toFixed(2), b = (t + d).toFixed(2);
-    draws.push(`drawtext=${font}textfile='${esc(f)}':fontsize=84:fontcolor=white:borderw=5:bordercolor=black:x=(w-text_w)/2:y=(h-text_h)/2:line_spacing=18:enable='between(t,${a},${b})':alpha='min(1,(t-${a})*4)'`);
-    t += d;
+    const a = t.toFixed(2), b = (t + durs[i]).toFixed(2);
+    draws.push(`drawtext=${font}textfile='${esc(f)}':fontsize=80:fontcolor=white:borderw=6:bordercolor=black:x=(w-text_w)/2:y=(h-text_h)/2+120:line_spacing=18:enable='between(t,${a},${b})':alpha='min(1,(t-${a})*4)'`);
+    t += durs[i];
   });
   const brand = path.join(dir, 'b.txt'); await fsp.writeFile(brand, cfg.channelName);
-  draws.push(`drawtext=${font}textfile='${esc(brand)}':fontsize=40:fontcolor=white@0.75:x=(w-text_w)/2:y=h-260`);
+  draws.push(`drawtext=${font}textfile='${esc(brand)}':fontsize=40:fontcolor=white@0.85:x=(w-text_w)/2:y=h-250:box=1:boxcolor=black@0.4:boxborderw=12`);
   draws.push(`drawbox=x=0:y=ih-14:w='iw*t/${total.toFixed(2)}':h=14:color=0xff2d3c@0.9:t=fill`);
-  const pal = PALETTES[Math.floor(Math.random() * PALETTES.length)];
-  const args = ['-y', '-f', 'lavfi', '-i', `gradients=s=1080x1920:r=30:c0=${pal[0]}:c1=${pal[1]}:c2=${pal[2]}:nb_colors=3:speed=0.015:d=${total.toFixed(2)}`];
-  if (hasVoice) args.push('-i', wav); else args.push('-f', 'lavfi', '-t', total.toFixed(2), '-i', 'anullsrc=r=44100:cl=stereo');
-  args.push('-vf', draws.join(','), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', '-r', '30',
-    '-c:a', 'aac', '-b:a', '160k', '-shortest', '-movflags', '+faststart', out);
+  fc.push(`${base}${draws.join(',')}[vout]`);
+
+  args.push('-filter_complex', fc.join(';'), '-map', '[vout]', '-map', '[aout]', '-t', total.toFixed(2),
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', '-r', '30',
+    '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out);
   await run('ffmpeg', args);
   await fsp.rm(dir, { recursive: true, force: true });
 }
