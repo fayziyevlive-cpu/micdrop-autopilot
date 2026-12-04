@@ -1,7 +1,32 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mic Drop Autopilot</title>
-<style>body{font:16px/1.6 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 18px;background:#0f0f12;color:#eee}a{color:#ff5c6c}</style></head><body>
-<h1>Mic Drop Autopilot</h1>
-<p>Mic Drop Autopilot is a small personal tool used by the owner of the <b>Mic Drop Stories</b> YouTube channel to prepare short videos about the stories behind hip-hop songs and upload them to that channel.</p>
-<p>It only requests permission to upload videos to the owner's own channel. It is not offered to other users.</p>
-<p><a href="privacy.html">Privacy Policy</a></p>
-</body></html>
+<!doctype html><html lang="uz"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tez Youtobe — Mic Drop Stories: reperlar haqida har kuni yangi videolar</title>
+<meta name="description" content="Mic Drop Stories — mashhur va yangi reperlar haqida har kuni 6 ta qisqa video: hikoyalar, tahlil va fikrlar. Rap and hip-hop stories, reviews and hot takes every day.">
+<meta property="og:title" content="Tez Youtobe — Mic Drop Stories"><meta property="og:description" content="Har kuni 6 ta yangi rap hikoyasi va tahlili.">
+<meta property="og:type" content="website"><meta name="theme-color" content="#0f0f12">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon.svg"><link rel="apple-touch-icon" href="icon.svg">
+<style>
+body{margin:0;font:15px/1.5 system-ui,sans-serif;background:#0f0f12;color:#f1f1f4}
+header{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid #2a2a33;position:sticky;top:0;background:#0f0f12}
+header img{width:34px;height:34px}h1{font-size:19px;margin:0}main{max-width:900px;margin:0 auto;padding:16px}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 18px}a.btn,button{padding:10px 14px;border-radius:10px;border:0;background:linear-gradient(135deg,#ff2d3c,#e1306c);color:#fff;font:600 14px system-ui;text-decoration:none;cursor:pointer}
+a.sec{background:#2a2a33}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+.card{background:#1a1a20;border:1px solid #2a2a33;border-radius:12px;overflow:hidden;color:inherit;text-decoration:none}
+.card img{width:100%;aspect-ratio:9/16;object-fit:cover;display:block;background:#222}.card div{padding:8px;font-size:13px}.mut{color:#9a9aa8;font-size:12px}
+footer{text-align:center;color:#9a9aa8;font-size:12px;padding:24px}footer a{color:#9a9aa8}
+</style></head><body>
+<header><img src="icon.svg" alt=""><h1>Tez Youtobe</h1></header>
+<main>
+<p>🎤 <b>Mic Drop Stories</b> — reperlar haqida har kuni 6 ta yangi qisqa video: hikoyalar, tahlil va fikrlar.</p>
+<div class="btns"><a class="btn" href="https://www.youtube.com/channel/UCVXjFZ39AC7nAVpropo7YBQ?sub_confirmation=1" target="_blank" rel="noopener">▶ Kanalga obuna bo'lish</a>
+<button id="inst" hidden>📱 Telefonga o'rnatish</button><a class="btn sec" href="#" id="share">↗ Ulashish</a></div>
+<h2 style="font-size:16px">So'nggi videolar</h2><div class="grid" id="g"><p class="mut">Yuklanmoqda…</p></div>
+</main>
+<footer><a href="privacy.html">Privacy Policy</a> · Mic Drop Autopilot</footer>
+<script>
+const E=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+fetch('history.json?'+Date.now()).then(r=>r.json()).then(h=>{h=h.filter(x=>x.url).reverse();
+g.innerHTML=h.length?h.map(v=>{const id=v.url.split('/').pop();return `<a class="card" href="https://youtube.com/shorts/${E(id)}" target="_blank" rel="noopener"><img loading="lazy" src="https://i.ytimg.com/vi/${E(id)}/hqdefault.jpg" alt=""><div>${E(v.title)}<div class="mut">${new Date(v.at).toLocaleString()}</div></div></a>`}).join(''):'<p class="mut">Tez orada birinchi videolar chiqadi.</p>';}).catch(()=>g.innerHTML='<p class="mut">Videolar ro\'yxati yuklanmadi.</p>');
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+let dp;addEventListener('beforeinstallprompt',e=>{e.preventDefault();dp=e;inst.hidden=false;});inst.onclick=()=>dp&&dp.prompt();
+share.onclick=e=>{e.preventDefault();const d={title:'Tez Youtobe — Mic Drop Stories',url:location.href};navigator.share?navigator.share(d):navigator.clipboard.writeText(location.href).then(()=>alert('Havola nusxalandi'));};
+</script></body></html>

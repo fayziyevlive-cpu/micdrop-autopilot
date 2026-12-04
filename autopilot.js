@@ -47,7 +47,8 @@ async function writeScript(history) {
   const prompt = `You write scripts for a YouTube Shorts channel.
 Channel: ${cfg.channelName}. Niche: ${cfg.niche}. Video language: ${cfg.language}.
 First, search the web for what is trending in hip-hop right now (new releases, viral moments, beefs, anniversaries, chart news) and what fans are talking about on YouTube this week.
-Then pick ONE fresh topic about a famous rapper. Prefer a trending angle when there is a real, well-sourced one; otherwise tell a classic, well-documented story about one of these rappers (pick a different one than recent videos): ${(cfg.rappers || []).sort(() => Math.random() - 0.5).slice(0, 12).join(', ')}.
+Then pick ONE fresh topic about a rapper. Rotate a lot: every day cover different rappers, including newer and rising rappers, not only legends.
+The video should be an honest critical take: what is great and what is weak about the rapper's music, lyrics, flow, album or career move. Present criticism clearly as opinion ("in my view", "critics argue"), keep it about the music and public career, never insult, mock appearance, or claim crimes or scandals that are not well documented. Prefer a trending angle when there is a real, well-sourced one; otherwise tell a classic, well-documented story about one of these rappers (pick a different one than recent videos): ${(cfg.rappers || []).sort(() => Math.random() - 0.5).slice(0, 12).join(', ')}.
 Name the rapper clearly in the title so fans searching YouTube find it.
 Do not repeat any of these recent titles:
 ${history.slice(-80).map(t => '- ' + t).join('\n') || '(none yet)'}
@@ -273,4 +274,8 @@ async function upload(file, s) {
   console.log('Joylandi:', url);
   history.push({ title: s.title, url, at: new Date().toISOString() });
   fs.writeFileSync(HIST, JSON.stringify(history.slice(-300), null, 2));
+  const pub = path.join(__dirname, 'docs', 'history.json');
+  let shown = []; try { shown = JSON.parse(fs.readFileSync(pub, 'utf8')); } catch {}
+  shown.push(history[history.length - 1]);
+  fs.writeFileSync(pub, JSON.stringify(shown.slice(-300), null, 2));
 })().catch(e => { console.error('XATO:', e.message); process.exit(1); });
