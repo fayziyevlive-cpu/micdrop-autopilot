@@ -22,7 +22,16 @@ const run = (cmd, args) => new Promise((res, rej) => execFile(cmd, args, { maxBu
   (e, out, err) => e ? rej(new Error(`${cmd}: ${String(err || e.message).slice(-500)}`)) : res(out)));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+const TEXT_FALLBACKS = ['gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
 async function gemini(model, body, tries = 3) {
+  if (model !== TEXT_MODEL) return geminiOne(model, body, tries);
+  let last;
+  for (const m of [TEXT_MODEL, ...TEXT_FALLBACKS]) {
+    try { return await geminiOne(m, body, tries); } catch (e) { last = e; console.warn('Model band:', m); }
+  }
+  throw last;
+}
+async function geminiOne(model, body, tries = 3) {
   for (let i = 1; ; i++) {
     const r = await fetch(`${GEMINI}${model}:generateContent?key=${encodeURIComponent(env('GEMINI_API_KEY'))}`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
