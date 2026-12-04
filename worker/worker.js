@@ -29,10 +29,18 @@ function tashkent(ts = Date.now()) {
 }
 const slotMin = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
 
-async function googleToken(env, params) {
+// Google loyihalari: har biri o'z YouTube kvotasiga ega. p0 — asosiy (Cloudflare sozlamalaridagi)
+async function clientFor(env, pid) {
+  if (!pid || pid === 'p0') return { id: env.GOOGLE_CLIENT_ID, secret: env.GOOGLE_CLIENT_SECRET };
+  const pr = (await kv(env, 'projects', [])).find(x => x.id === pid);
+  if (!pr) throw new Error('Google loyihasi topilmadi');
+  return { id: pr.clientId, secret: pr.clientSecret };
+}
+async function googleToken(env, params, client) {
+  client ||= { id: env.GOOGLE_CLIENT_ID, secret: env.GOOGLE_CLIENT_SECRET };
   const r = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, ...params }),
+    body: new URLSearchParams({ client_id: client.id, client_secret: client.secret, ...params }),
   });
   const j = await r.json();
   if (!r.ok) throw new Error('Google: ' + (j.error_description || j.error));
@@ -73,7 +81,7 @@ export default {
             }
             if (!want.length) continue;
             let access;
-            try { access = (await googleToken(env, { refresh_token: c.refreshToken, grant_type: 'refresh_token' })).access_token; }
+            try { access = (await googleToken(env, { refresh_token: c.refreshToken, grant_type: 'refresh_token' }, await clientFor(env, c.projectId))).access_token; }
             catch (e) { c.lastError = 'Kanal ruxsati eskirgan — qayta ulang'; continue; }
             for (const w of want.slice(0, 2)) jobs.push({ ...w, channel: { id: c.id, title: c.title, direction: c.direction, language: c.language || 'English', privacy: c.privacy || 'public', history: (c.history || []).slice(-80).map(h => h.title) }, accessToken: access });
             // ishni band qilish (ikki marta bajarilmasin)
@@ -101,10 +109,12 @@ export default {
 
       // ---------- Google bilan kirish ----------
       if (p === '/login' || p === '/connect') {
-        const state = (p === '/connect' ? 'yt.' : 'in.') + rid();
+        const pid = /^p[0-9a-f]+$/.test(url.searchParams.get('p') || '') ? url.searchParams.get('p') : 'p0';
+        const state = (p === '/connect' ? 'yt.' + pid + '.' : 'in.') + rid();
+        const cl = p === '/connect' ? await clientFor(env, pid) : { id: env.GOOGLE_CLIENT_ID };
         await env.TY.put('state:' + state, '1', { expirationTtl: 900 });
         const q = new URLSearchParams({
-          client_id: env.GOOGLE_CLIENT_ID, redirect_uri: base + '/cb', response_type: 'code', state,
+          client_id: cl.id, redirect_uri: base + '/cb', response_type: 'code', state,
           scope: p === '/connect' ? YT_SCOPE : 'openid email',
           ...(p === '/connect' ? { access_type: 'offline', prompt: 'consent select_account' } : { prompt: 'select_account' }),
         });
@@ -115,7 +125,8 @@ export default {
         if (!(await env.TY.get('state:' + state))) return html(page('Xato', `<p>Kirish muddati o'tgan. <a href="/">Qayta urinish</a></p>`));
         await env.TY.delete('state:' + state);
         if (url.searchParams.get('error')) return Response.redirect(base + '/?err=' + encodeURIComponent(url.searchParams.get('error')), 302);
-        const tok = await googleToken(env, { code: url.searchParams.get('code'), grant_type: 'authorization_code', redirect_uri: base + '/cb' });
+        const cpid = state.startsWith('yt.') ? state.split('.')[1] : 'p0';
+        const tok = await googleToken(env, { code: url.searchParams.get('code'), grant_type: 'authorization_code', redirect_uri: base + '/cb' }, await clientFor(env, cpid));
         if (state.startsWith('in.')) {
           const email = jwtPayload(tok.id_token).email;
           let admin = await env.TY.get('admin');
@@ -134,7 +145,7 @@ export default {
         const channels = await kv(env, 'channels', []);
         let c = channels.find(x => x.ytId === ch.id);
         if (!c) { c = { id: rid(8), ytId: ch.id, enabled: false, perDay: 6, times: ALL_TIMES, language: 'English', privacy: 'public', history: [] }; channels.push(c); }
-        Object.assign(c, { title: ch.snippet.title, thumb: ch.snippet.thumbnails?.default?.url, refreshToken: tok.refresh_token, lastError: null });
+        Object.assign(c, { title: ch.snippet.title, thumb: ch.snippet.thumbnails?.default?.url, refreshToken: tok.refresh_token, projectId: cpid, lastError: null });
         await put(env, 'channels', channels);
         return Response.redirect(base + '/?ch=' + c.id, 302);
       }
@@ -145,8 +156,19 @@ export default {
       if (p.startsWith('/api/')) {
         if (!me) return json({ error: 'Avval kiring' }, 401);
         const channels = await kv(env, 'channels', []);
+        if (p === '/api/projects' && req.method === 'POST') {
+          const b = await req.json();
+          const cid = String(b.clientId || '').trim(), sec = String(b.clientSecret || '').trim();
+          if (!/\.apps\.googleusercontent\.com$/.test(cid) || !sec) return json({ error: "Client ID yoki Secret noto'g'ri" }, 400);
+          const prs = await kv(env, 'projects', []);
+          const ex = prs.find(x => x.clientId === cid);
+          if (ex) ex.clientSecret = sec; else prs.push({ id: 'p' + rid(4), name: String(b.name || 'Loyiha ' + (prs.length + 2)).slice(0, 40), clientId: cid, clientSecret: sec });
+          await put(env, 'projects', prs);
+          return json({ ok: true });
+        }
         if (p === '/api/state') return json({
           me, workerKey: await env.TY.get('workerKey'),
+          projects: [{ id: 'p0', name: 'Asosiy loyiha' }, ...(await kv(env, 'projects', [])).map(({ clientSecret, ...x }) => x)],
           channels: channels.map(({ refreshToken, done, ...c }) => ({ ...c, history: (c.history || []).slice(-12).reverse() })),
         });
         const m = p.match(/^\/api\/channel\/([a-f0-9]+)(\/(\w+))?$/);
@@ -212,7 +234,13 @@ const E=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;
 async function api(u,b){const r=await fetch(u,{method:b?'POST':'GET',headers:{'content-type':'application/json'},body:b?JSON.stringify(b):undefined});const j=await r.json();if(!r.ok)throw new Error(j.error);return j;}
 async function load(){const s=await api('/api/state');
 app.innerHTML=\`<div class="card"><h2>📺 Kanallarim</h2><p class="mut">Yangi YouTube kanal ochsangiz, shu yerdan qo'shing. Sun'iy intellekt uni siz aytgan yo'nalishda bezaydi va har kuni video qo'yadi.</p>
-<a class="btn" href="/connect">+ Kanal qo'shish</a></div>\`+
+<div class="row"><div><label>Qaysi Google loyihasi (kvota) bilan?</label><select id="proj">\${s.projects.map(p=>'<option value="'+p.id+'">'+E(p.name)+' — '+s.channels.filter(c=>(c.projectId||'p0')===p.id).length+' ta kanal</option>').join('')}</select></div></div>
+<button onclick="location='/connect?p='+proj.value">+ Kanal qo'shish</button>
+<details style="margin-top:10px"><summary class="mut">➕ Yangi Google loyihasi qo'shish (alohida kvota)</summary>
+<label>Nomi</label><input id="pn" placeholder="Masalan: Kino kanali loyihasi" style="width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid #2a2a33;background:#111116;color:#f1f1f4">
+<label>Client ID</label><input id="pc" style="width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid #2a2a33;background:#111116;color:#f1f1f4">
+<label>Client secret</label><input id="ps" type="password" style="width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid #2a2a33;background:#111116;color:#f1f1f4">
+<button onclick="addProj()">Saqlash</button></details></div>\`+
 (s.channels.length?'':'<p class="mut">Hali kanal qo\\'shilmagan.</p>')+
 s.channels.map(c=>\`<div class="card" id="c_\${c.id}"><div class="top">\${c.thumb?'<img src="'+E(c.thumb)+'">':''}<div><h2>\${E(c.title)}</h2>
 <div class="mut">\${c.enabled?'<span class="ok">● ishlayapti</span> — kuniga '+c.perDay+' ta: '+E((c.times||[]).join(', ')):'<span class="err">● o\\'chiq</span>'}</div></div></div>
@@ -229,6 +257,7 @@ s.channels.map(c=>\`<div class="card" id="c_\${c.id}"><div class="top">\${c.thum
 \${c.styled?'<p class="mut">Bezash: '+E(c.styled)+'</p>':''}
 <details><summary class="mut">Oxirgi videolar (\${c.history.length})</summary>\${c.history.map(v=>'<div class="v"><a href="'+E(v.url)+'" target="_blank">'+E(v.title)+'</a></div>').join('')||'<p class="mut">Hali yo\\'q</p>'}</details></div>\`).join('')+
 \`<div class="card"><details><summary class="mut">⚙️ Texnik: GitHub uchun kalit</summary><p class="mut">GitHub Secrets'ga <b>WORKER_KEY</b> nomi bilan qo'yiladi:</p><code>\${E(s.workerKey)}</code></details></div>\`;}
+async function addProj(){try{await api('/api/projects',{name:pn.value,clientId:pc.value,clientSecret:ps.value});alert('Loyiha qo\\'shildi ✓');load();}catch(e){alert(e.message)}}
 async function save(id,en){try{await api('/api/channel/'+id,{direction:document.getElementById('d_'+id).value,perDay:document.getElementById('n_'+id).value,language:document.getElementById('l_'+id).value,enabled:en});alert('Saqlandi ✓ 15 daqiqa ichida sun\\'iy intellekt ishga tushadi.');load();}catch(e){alert(e.message)}}
 async function act(id,a){try{await api('/api/channel/'+id+'/'+a,{});if(a==='run')alert('Video 15 daqiqa ichida yasaladi.');load();}catch(e){alert(e.message)}}
 load().catch(e=>app.textContent=e.message);
