@@ -45,7 +45,7 @@ ${history.slice(-80).map(t => '- ' + t).join('\n') || '(none yet)'}
 Rules: only well-documented, verifiable facts; if unsure about a story involving a real person, choose another topic. Never invent quotes, dates or numbers.
 Never quote song lyrics (not even one line) — describe them in your own words. No insults, nothing sexual, no clickbait the video doesn't deliver.
 About 100–130 words of narration in total, strong hook in the first sentence, 5–7 scenes.
-Return ONLY JSON: {"title":"max 70 chars","description":"2-3 sentences","tags":["8-12 tags"],"scenes":[{"caption":"max 9 words on screen","narration":"spoken text"}]}`;
+Return ONLY JSON: {"title":"max 70 chars","description":"2-3 sentences","tags":["8-12 tags"],"artist":"main rapper name","song":"the song or album the story is about, or empty","scenes":[{"caption":"max 9 words on screen","narration":"spoken text","visual":"2-4 word generic stock-footage search query, no names, e.g. 'hip hop concert crowd', 'recording studio microphone', 'city night street'"}]}`;
   let j;
   try { // Google qidiruv bilan: hip-hop'da hozir nima trendda — shuni tahlil qilib mavzu tanlaydi
     j = await gemini(TEXT_MODEL, { contents: [{ parts: [{ text: prompt }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 1 } }, 2);
@@ -56,7 +56,7 @@ Return ONLY JSON: {"title":"max 70 chars","description":"2-3 sentences","tags":[
   const text = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
   const s = JSON.parse(text.match(/\{[\s\S]*\}/)[0]);
   if (!s.title || !Array.isArray(s.scenes) || s.scenes.length < 2) throw new Error("Ssenariy to'liq emas");
-  s.scenes = s.scenes.slice(0, 8).map(x => ({ caption: String(x.caption || ''), narration: String(x.narration || '') }));
+  s.scenes = s.scenes.slice(0, 8).map(x => ({ caption: String(x.caption || ''), narration: String(x.narration || ''), visual: String(x.visual || 'hip hop concert') }));
   return s;
 }
 
@@ -113,6 +113,29 @@ Moody, gritty, urban, dramatic lighting, rich colors. Absolutely no text, no let
   } catch (e) { console.warn('Rasm olinmadi:', e.message); return false; }
 }
 
+// Pexels — bepul, litsenziyali haqiqiy videokadrlar
+async function pexelsClip(query, file, used) {
+  const key = process.env.PEXELS_API_KEY;
+  if (!key) return false;
+  try {
+    const u = `https://api.pexels.com/videos/search?query=${encodeURIComponent(query)}&orientation=portrait&size=medium&per_page=15`;
+    const r = await fetch(u, { headers: { Authorization: key }, signal: AbortSignal.timeout(30000) });
+    if (!r.ok) throw new Error('Pexels ' + r.status);
+    const vids = ((await r.json()).videos || []).filter(v => !used.has(v.id));
+    for (const v of vids.sort(() => Math.random() - 0.5)) {
+      const f = (v.video_files || []).filter(x => x.file_type === 'video/mp4' && x.height >= 1280 && x.height > x.width)
+        .sort((a, b) => a.height - b.height)[0];
+      if (!f) continue;
+      const d = await fetch(f.link, { signal: AbortSignal.timeout(90000) });
+      if (!d.ok) continue;
+      await fsp.writeFile(file, Buffer.from(await d.arrayBuffer()));
+      used.add(v.id);
+      return true;
+    }
+    throw new Error('mos video topilmadi: ' + query);
+  } catch (e) { console.warn('Pexels:', e.message); return false; }
+}
+
 async function render(s, out) {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'v-'));
   const wav = path.join(dir, 'voice.wav');
@@ -123,18 +146,32 @@ async function render(s, out) {
   const sum = words.reduce((a, b) => a + b, 0);
   const durs = words.map(w => total * w / sum);
 
-  // rasmlar
-  const imgs = [];
-  for (let i = 0; i < s.scenes.length; i++) {
-    const f = path.join(dir, `img${i}.png`);
-    imgs.push(await sceneImage(s.scenes[i], f) ? f : null);
-    if (i === 0 && !imgs[0]) break; // birinchisi chiqmasa — limit tugagan, qolganini urinmaymiz
+  // fon: 1) Pexels videolari  2) AI rasmlar  3) rangli fon
+  const clips = [], used = new Set();
+  if (process.env.PEXELS_API_KEY) {
+    for (let i = 0; i < s.scenes.length; i++) {
+      const f = path.join(dir, `clip${i}.mp4`);
+      clips.push(await pexelsClip(s.scenes[i].visual, f, used) || await pexelsClip('hip hop music', f, used) ? f : null);
+    }
   }
-  const useImgs = imgs.length === s.scenes.length && imgs.every(Boolean);
-  console.log(useImgs ? 'Rasmlar: bor' : 'Rasmlar: yo\'q (rangli fon)', '| Ovoz:', hasVoice ? 'bor' : 'yo\'q');
+  const useClips = clips.length === s.scenes.length && clips.every(Boolean);
+  const imgs = [];
+  if (!useClips) for (let i = 0; i < s.scenes.length; i++) {
+    const f = path.join(dir, `img${i}.png`);
+    const ok = await sceneImage(s.scenes[i], f);
+    imgs.push(ok ? f : null);
+    if (!ok) break; // limit tugagan — qolganini urinmaymiz
+  }
+  const useImgs = !useClips && imgs.length === s.scenes.length && imgs.every(Boolean);
+  s.usedPexels = useClips;
+  console.log('Fon:', useClips ? 'Pexels videolari' : useImgs ? 'AI rasmlar' : 'rangli fon', '| Ovoz:', hasVoice ? 'bor' : 'yo\'q');
 
   const args = ['-y'], fc = [];
-  if (useImgs) {
+  if (useClips) {
+    clips.forEach((f, i) => args.push('-stream_loop', '-1', '-t', durs[i].toFixed(2), '-i', f));
+    clips.forEach((_, i) => fc.push(`[${i}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1,trim=duration=${durs[i].toFixed(2)},setpts=PTS-STARTPTS[v${i}]`));
+    fc.push(clips.map((_, i) => `[v${i}]`).join('') + `concat=n=${clips.length}:v=1:a=0,eq=brightness=-0.15:saturation=1.1[bg]`);
+  } else if (useImgs) {
     imgs.forEach((f, i) => args.push('-loop', '1', '-framerate', '30', '-t', durs[i].toFixed(2), '-i', f));
     imgs.forEach((_, i) => fc.push(`[${i}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0007,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1080x1920:fps=30,setsar=1,trim=duration=${durs[i].toFixed(2)},setpts=PTS-STARTPTS[v${i}]`));
     fc.push(imgs.map((_, i) => `[v${i}]`).join('') + `concat=n=${imgs.length}:v=1:a=0,eq=brightness=-0.12:saturation=1.1[bg]`);
@@ -143,7 +180,7 @@ async function render(s, out) {
     args.push('-f', 'lavfi', '-i', `gradients=s=1080x1920:r=30:c0=${pal[0]}:c1=${pal[1]}:c2=${pal[2]}:nb_colors=3:speed=0.015:d=${total.toFixed(2)}`);
     fc.push('[0:v]null[bg]');
   }
-  const A = useImgs ? imgs.length : 1;
+  const A = useClips ? clips.length : useImgs ? imgs.length : 1;
   if (hasVoice) args.push('-i', wav); else args.push('-f', 'lavfi', '-t', total.toFixed(2), '-i', 'anullsrc=r=44100:cl=stereo');
 
   let base = '[bg]';
@@ -188,7 +225,9 @@ async function upload(file, s) {
   if (!tr.ok) throw new Error('Google token: ' + (tj.error_description || tj.error));
   const size = fs.statSync(file).size;
   const title = (s.title.length <= 90 ? s.title + ' #shorts' : s.title).slice(0, 100);
-  const meta = { snippet: { title, description: `${s.description}\n\n#shorts`, tags: [...(s.tags || []), 'shorts'].slice(0, 15), categoryId: '10' },
+  const q = encodeURIComponent(`${s.artist || ''} ${s.song || ''} official video`.trim());
+  const desc = `${s.description}\n\n🎬 ${s.artist || 'Original'}${s.song ? ' — ' + s.song : ''}: rasmiy klipni bu yerda ko'ring / watch the official video:\nhttps://www.youtube.com/results?search_query=${q}${s.usedPexels ? '\n\nStock footage: Pexels (pexels.com)' : ''}\n\n#shorts #hiphop #rap`;
+  const meta = { snippet: { title, description: desc, tags: [...(s.tags || []), 'shorts'].slice(0, 15), categoryId: '10' },
     status: { privacyStatus: cfg.privacy || 'public', selfDeclaredMadeForKids: false } };
   const init = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', {
     method: 'POST', headers: { Authorization: 'Bearer ' + tj.access_token, 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'video/mp4', 'X-Upload-Content-Length': String(size) },
